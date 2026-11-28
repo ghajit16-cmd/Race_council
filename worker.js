@@ -20,23 +20,32 @@ async function sendLongReply(token, chatId, text) {
   }
 }
 
-async function downloadTgFileBase64(token, fileId) {
+async function uploadTgFileToGemini(env, token, fileId, mimeType) {
   const info = await tgApi(token, "getFile", { file_id: fileId });
   const filePath = info.result.file_path;
-  const res = await fetch(`${TG_HOST}/file/bot${token}/${filePath}`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  const tgRes = await fetch(`${TG_HOST}/file/bot${token}/${filePath}`);
+  const fileBuf = await tgRes.arrayBuffer();
+
+  const uploadUrl = `${GEMINI_HOST}/upload/v1beta/files?uploadType=media&key=${env.GEMINI_API_KEY}`;
+  const upRes = await fetch(uploadUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": mimeType,
+      "X-Goog-Upload-Protocol": "raw",
+    },
+    body: fileBuf,
+  });
+  if (!upRes.ok) {
+    throw new Error(`Gemini File Upload failed (${upRes.status}): ${await upRes.text()}`);
   }
-  return btoa(binary);
+  const upData = await upRes.json();
+  return upData.file.uri;
 }
 
-async function askGemini(env, prompt, fileBase64 = null, mimeType = null) {
+async function askGemini(env, prompt, fileUri = null, mimeType = null) {
   const parts = [{ text: prompt }];
-  if (fileBase64 && mimeType) {
-    parts.push({ inline_data: { mime_type: mimeType, data: fileBase64 } });
+  if (fileUri && mimeType) {
+    parts.push({ file_data: { mime_type: mimeType, file_uri: fileUri } });
   }
   const body = JSON.stringify({
     contents: [{ parts }],
@@ -106,12 +115,12 @@ async function processUpdate(env, update) {
 
     if (msg.document?.mime_type === "application/pdf") {
       const fileName = msg.document.file_name || "PDF";
-      await sendLongReply(token, chatId, `Reading ${fileName}...`);
-      const pdfB64 = await downloadTgFileBase64(token, msg.document.file_id);
+      await sendLongReply(token, chatId, `Uploading & reading ${fileName}...`);
+      const fileUri = await uploadTgFileToGemini(env, token, msg.document.file_id, "application/pdf");
       const extracted = await askGemini(
         env,
         "Summarize this racing PDF into compact, structured lines per race (Race #, Horse #, Name, Wt, Draw, Jockey/Trainer, form/steward notes, odds, and top media tips).",
-        pdfB64,
+        fileUri,
         "application/pdf"
       );
       savedCard = `${savedCard}\n\n--- ${fileName} ---\n${extracted}`.trim();
@@ -128,11 +137,11 @@ async function processUpdate(env, update) {
     if (msg.photo) {
       await sendLongReply(token, chatId, "Reading ring board photo & convening all 5 agents...");
       const bestPhoto = msg.photo.at(-1);
-      const imgB64 = await downloadTgFileBase64(token, bestPhoto.file_id);
+      const fileUri = await uploadTgFileToGemini(env, token, bestPhoto.file_id, "image/jpeg");
       const boardText = await askGemini(
         env,
         "Transcribe every race number, horse number, horse name, live win/place odds, and handwritten note from this betting board photo accurately.",
-        imgB64,
+        fileUri,
         "image/jpeg"
       );
       liveUpdate = `LIVE RING BOARD PHOTO:\n${boardText}\n${text}`.trim();
