@@ -1,4 +1,4 @@
-const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-3-flash-preview"];
+const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview"];
 const TG_HOST = atob("aHR0cHM6Ly9hcGkudGVsZWdyYW0ub3Jn");
 const GEMINI_HOST = atob("aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20=");
 const OR_HOST = atob("aHR0cHM6Ly9vcGVucm91dGVyLmFpL2FwaS92MS9jaGF0L2NvbXBsZXRpb25z");
@@ -65,7 +65,7 @@ async function askGemini(env, prompt, fileUri = null, mimeType = null) {
       return data.candidates?.at(0)?.content?.parts?.at(0)?.text || "";
     }
     lastErr = `${model} (${res.status}): ${await res.text()}`;
-    if (res.status !== 404 && res.status !== 503) break;
+        if (res.status !== 404 && res.status !== 503 && res.status !== 429) break;
   }
   throw new Error(`Gemini error: ${lastErr}`);
 }
