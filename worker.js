@@ -1,4 +1,9 @@
-const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview"];
+const GEMINI_MODELS = [
+  "gemini-2.5-flash-lite",
+  "gemini-3.5-flash-lite",
+  "gemini-2.5-flash",
+  "gemini-3-flash-preview",
+];
 const TG_HOST = atob("aHR0cHM6Ly9hcGkudGVsZWdyYW0ub3Jn");
 const GEMINI_HOST = atob("aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20=");
 const OR_HOST = atob("aHR0cHM6Ly9vcGVucm91dGVyLmFpL2FwaS92MS9jaGF0L2NvbXBsZXRpb25z");
@@ -36,10 +41,31 @@ async function uploadTgFileToGemini(env, token, fileId, mimeType) {
     body: fileBuf,
   });
   if (!upRes.ok) {
-    throw new Error(`Gemini File Upload failed (${upRes.status}): ${await upRes.text()}`);
+    throw new Error(`Upload failed (${upRes.status}): ${await upRes.text()}`);
   }
   const upData = await upRes.json();
   return upData.file.uri;
+}
+
+async function askOpenRouter(env, prompt) {
+  const res = await fetch(OR_HOST, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${env.OPENROUTER_API_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: "openrouter/free",
+      messages: [{ role: "user", content: prompt }],
+      temperature: 0.2,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`OpenRouter (${res.status}): ${await res.text()}`);
+  }
+  const data = await res.json();
+  const choice = (data.choices || []).shift();
+  return choice?.message?.content || "";
 }
 
 async function askGemini(env, prompt, fileUri = null, mimeType = null) {
@@ -62,10 +88,17 @@ async function askGemini(env, prompt, fileUri = null, mimeType = null) {
     });
     if (res.ok) {
       const data = await res.json();
-      return data.candidates?.at(0)?.content?.parts?.at(0)?.text || "";
+      const cand = (data.candidates || []).shift();
+      const part = (cand?.content?.parts || []).shift();
+      return part?.text || "";
     }
     lastErr = `${model} (${res.status}): ${await res.text()}`;
-        if (res.status !== 404 && res.status !== 503 && res.status !== 429) break;
+    if (res.status !== 404 && res.status !== 503 && res.status !== 429) break;
+  }
+
+  // If all Gemini models hit 429 quota on text prompts, seamlessly fail over to OpenRouter
+  if (!fileUri && env.OPENROUTER_API_KEY) {
+    return await askOpenRouter(env, prompt);
   }
   throw new Error(`Gemini error: ${lastErr}`);
 }
@@ -73,23 +106,8 @@ async function askGemini(env, prompt, fileUri = null, mimeType = null) {
 async function askFreeModerator(env, prompt) {
   if (env.OPENROUTER_API_KEY) {
     try {
-      const res = await fetch(OR_HOST, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${env.OPENROUTER_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "openrouter/free",
-          messages: [{ role: "user", content: prompt }],
-          temperature: 0.2,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const reply = data.choices?.at(0)?.message?.content;
-        if (reply) return reply;
-      }
+      const reply = await askOpenRouter(env, prompt);
+      if (reply) return reply;
     } catch (_) {}
   }
   return await askGemini(env, prompt);
@@ -136,7 +154,7 @@ async function processUpdate(env, update) {
     let liveUpdate = text;
     if (msg.photo) {
       await sendLongReply(token, chatId, "Reading ring board photo & convening all 5 agents...");
-      const bestPhoto = msg.photo.at(-1);
+      const bestPhoto = (msg.photo || []).pop();
       const fileUri = await uploadTgFileToGemini(env, token, bestPhoto.file_id, "image/jpeg");
       const boardText = await askGemini(
         env,
@@ -146,7 +164,7 @@ async function processUpdate(env, update) {
       );
       liveUpdate = `LIVE RING BOARD PHOTO:\n${boardText}\n${text}`.trim();
     } else {
-      await sendLongReply(token, chatId, "Convening all 5 agents (Gemini + Free OpenRouter Moderator)...");
+      await sendLongReply(token, chatId, "Convening all 5 agents (Flash-Lite + Free OpenRouter)...");
     }
 
     const fullData = `${savedCard ? `SAVED RACE CARD & MEDIA TIPS:\n${savedCard}\n\n` : ""}LATEST UPDATE:\n${liveUpdate}`.trim();
