@@ -232,10 +232,6 @@ async function processUpdate(env, update) {
 
     const fullModPrompt = [
       "You are the DEVIL'S ADVOCATE MODERATOR. Provide an OVERALL FULL-CARD PREDICTION covering EVERY race.",
-
-    const fullModPrompt = [
-      "You are the DEVIL'S ADVOCATE MODERATOR. Provide an OVERALL FULL-CARD PREDICTION covering EVERY race.",
-Use code with caution.
 "- Cross-examine all 4 specialist reports and expose contradictions between morning odds, steward notes, and media tips.",
 "- For each race, output: Top 3 Ranking, Key Conflict, and Risk Level (LOW / MEDIUM / HIGH).",
 "",
