@@ -1,6 +1,11 @@
 {
   "name": "racecouncil",
   "main": "worker.js",
-  "compatibility_date": "2026-11-28"
+  "compatibility_date": "2026-11-28",
+  "kv_namespaces": [
+    {
+      "binding": "RACE_MEMORY",
+      "id": "69b654e698a4495687025e8af19eedbf"
+    }
+  ]
 }
-
