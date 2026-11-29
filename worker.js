@@ -96,7 +96,6 @@ async function askGemini(env, prompt, fileUri = null, mimeType = null) {
     if (res.status !== 404 && res.status !== 503 && res.status !== 429) break;
   }
 
-  // If all Gemini models hit 429 quota on text prompts, seamlessly fail over to OpenRouter
   if (!fileUri && env.OPENROUTER_API_KEY) {
     return await askOpenRouter(env, prompt);
   }
@@ -120,12 +119,22 @@ async function processUpdate(env, update) {
 
   const token = env.TELEGRAM_TOKEN;
   const text = (msg.text || msg.caption || "").trim();
+  const cmd = text.toLowerCase();
   const chatKey = String(chatId);
 
   try {
-    if (text.toLowerCase() === "/clear") {
+    if (cmd === "/clear") {
       memoryStore.set(chatKey, "");
-      await sendLongReply(token, chatId, "Memory cleared! Send your next Race Card PDF or Media Tips PDF.");
+      await sendLongReply(token, chatId, "Memory cleared! Send your Race Card PDF or Media Tips PDF.");
+      return;
+    }
+
+    if (cmd === "/stop" || cmd === "/start" || cmd === "/help") {
+      await sendLongReply(
+        token,
+        chatId,
+        "Commands:\n1. Send Race Card / Media Tips PDFs (one by one)\n2. Send Ring Board Photo or type RUN to start the 5-agent debate\n3. Send /clear to reset memory"
+      );
       return;
     }
 
@@ -164,6 +173,10 @@ async function processUpdate(env, update) {
       );
       liveUpdate = `LIVE RING BOARD PHOTO:\n${boardText}\n${text}`.trim();
     } else {
+      if (!savedCard && text.length < 30) {
+        await sendLongReply(token, chatId, "No Race Card PDF saved in memory yet! Please forward your PDF first, then type RUN.");
+        return;
+      }
       await sendLongReply(token, chatId, "Convening all 5 agents (Flash-Lite + Free OpenRouter)...");
     }
 
