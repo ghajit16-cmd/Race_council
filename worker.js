@@ -1,266 +1,142 @@
+const MODELS = ["gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3-flash-preview"];
+const TG = atob("aHR0cHM6Ly9hcGkudGVsZWdyYW0ub3Jn");
+const GEM = atob("aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20=");
+const OR = atob("aHR0cHM6Ly9vcGVucm91dGVyLmFpL2FwaS92MS9jaGF0L2NvbXBsZXRpb25z");
 
-const GEMINI_MODELS = [
-  "gemini-2.5-flash-lite",
-  "gemini-3.5-flash-lite",
-  "gemini-2.5-flash",
-  "gemini-3-flash-preview",
-];
-const TG_HOST = atob("aHR0cHM6Ly9hcGkudGVsZWdyYW0ub3Jn");
-const GEMINI_HOST = atob("aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20=");
-const OR_HOST = atob("aHR0cHM6Ly9vcGVucm91dGVyLmFpL2FwaS92MS9jaGF0L2NvbXBsZXRpb25z");
+const getMem = async (env, k) => (env.RACE_MEMORY ? (await env.RACE_MEMORY.get(k)) || "" : "");
+const setMem = async (env, k, v) => env.RACE_MEMORY && env.RACE_MEMORY.put(k, v, { expirationTtl: 86400 });
 
-async function getSavedCard(env, chatKey) {
-  if (env.RACE_MEMORY) {
-    return (await env.RACE_MEMORY.get(chatKey)) || "";
-  }
-  return "";
-}
-
-async function setSavedCard(env, chatKey, text) {
-  if (env.RACE_MEMORY) {
-    await env.RACE_MEMORY.put(chatKey, text, { expirationTtl: 86400 });
-  }
-}
-
-async function tgApi(token, method, payload) {
-  const res = await fetch(TG_HOST + "/bot" + token + "/" + method, {
+async function tg(tok, m, body) {
+  const r = await fetch(TG + "/bot" + tok + "/" + m, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
   });
-  return res.json();
+  return r.json();
 }
 
-async function sendLongReply(token, chatId, text) {
-  for (let i = 0; i < text.length; i += 4000) {
-    await tgApi(token, "sendMessage", { chat_id: chatId, text: text.slice(i, i + 4000) });
+async function reply(tok, id, txt) {
+  for (let i = 0; i < txt.length; i += 4000) {
+    await tg(tok, "sendMessage", { chat_id: id, text: txt.slice(i, i + 4000) });
   }
 }
 
-async function uploadTgFileToGemini(env, token, fileId, mimeType) {
-  const info = await tgApi(token, "getFile", { file_id: fileId });
-  const filePath = info.result.file_path;
-  const tgRes = await fetch(TG_HOST + "/file/bot" + token + "/" + filePath);
-  const fileBuf = await tgRes.arrayBuffer();
-
-  const uploadUrl = GEMINI_HOST + "/upload/v1beta/files?uploadType=media&key=" + env.GEMINI_API_KEY;
-  const upRes = await fetch(uploadUrl, {
+async function uploadFile(env, tok, fileId, mime) {
+  const info = await tg(tok, "getFile", { file_id: fileId });
+  const fileRes = await fetch(TG + "/file/bot" + tok + "/" + info.result.file_path);
+  const up = await fetch(GEM + "/upload/v1beta/files?uploadType=media&key=" + env.GEMINI_API_KEY, {
     method: "POST",
-    headers: {
-      "Content-Type": mimeType,
-      "X-Goog-Upload-Protocol": "raw",
-    },
-    body: fileBuf,
+    headers: { "Content-Type": mime, "X-Goog-Upload-Protocol": "raw" },
+    body: await fileRes.arrayBuffer(),
   });
-  if (!upRes.ok) {
-    throw new Error("Upload failed (" + upRes.status + "): " + (await upRes.text()));
-  }
-  const upData = await upRes.json();
-  return upData.file.uri;
+  if (!up.ok) throw new Error("Upload " + up.status + ": " + (await up.text()));
+  return (await up.json()).file.uri;
 }
 
-async function askOpenRouter(env, prompt) {
-  const res = await fetch(OR_HOST, {
+async function askOR(env, prompt) {
+  const r = await fetch(OR, {
     method: "POST",
-    headers: {
-      "Authorization": "Bearer " + env.OPENROUTER_API_KEY,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: "openrouter/free",
-      messages: [{ role: "user", content: prompt }],
-      temperature: 0.2,
-    }),
+    headers: { "Authorization": "Bearer " + env.OPENROUTER_API_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "openrouter/free", messages: [{ role: "user", content: prompt }], temperature: 0.2 }),
   });
-  if (!res.ok) {
-    throw new Error("OpenRouter (" + res.status + "): " + (await res.text()));
-  }
-  const data = await res.json();
-  const choice = (data.choices || []).shift();
-  return choice?.message?.content || "";
+  if (!r.ok) throw new Error("OR " + r.status + ": " + (await r.text()));
+  return (await r.json()).choices?.at(0)?.message?.content || "";
 }
 
-async function askGemini(env, prompt, fileUri = null, mimeType = null) {
+async function askGem(env, prompt, uri = null, mime = null) {
   const parts = [{ text: prompt }];
-  if (fileUri && mimeType) {
-    parts.push({ file_data: { mime_type: mimeType, file_uri: fileUri } });
-  }
-  const body = JSON.stringify({
-    contents: [{ parts }],
-    generationConfig: { temperature: 0.2 },
-  });
-
-  let lastErr = "";
-  for (const model of GEMINI_MODELS) {
-    const url = GEMINI_HOST + "/v1beta/models/" + model + ":generateContent?key=" + env.GEMINI_API_KEY;
-    const res = await fetch(url, {
+  if (uri && mime) parts.push({ file_data: { mime_type: mime, file_uri: uri } });
+  const body = JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.2 } });
+  let err = "";
+  for (const m of MODELS) {
+    const r = await fetch(GEM + "/v1beta/models/" + m + ":generateContent?key=" + env.GEMINI_API_KEY, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body,
     });
-    if (res.ok) {
-      const data = await res.json();
-      const cand = (data.candidates || []).shift();
-      const part = (cand?.content?.parts || []).shift();
-      return part?.text || "";
-    }
-    lastErr = model + " (" + res.status + "): " + (await res.text());
-    if (res.status !== 404 && res.status !== 503 && res.status !== 429) break;
+    if (r.ok) return (await r.json()).candidates?.at(0)?.content?.parts?.at(0)?.text || "";
+    err = m + " (" + r.status + "): " + (await r.text());
+    if (r.status !== 404 && r.status !== 503 && r.status !== 429) break;
   }
-
-  if (!fileUri && env.OPENROUTER_API_KEY) {
-    return await askOpenRouter(env, prompt);
-  }
-  throw new Error("Gemini error: " + lastErr);
+  if (!uri && env.OPENROUTER_API_KEY) return askOR(env, prompt);
+  throw new Error("Gemini: " + err);
 }
 
-async function askFreeModerator(env, prompt) {
+async function askMod(env, prompt) {
   if (env.OPENROUTER_API_KEY) {
     try {
-      const reply = await askOpenRouter(env, prompt);
-      if (reply) return reply;
+      const out = await askOR(env, prompt);
+      if (out) return out;
     } catch (_) {}
   }
-  return await askGemini(env, prompt);
+  return askGem(env, prompt);
 }
 
-async function processUpdate(env, update) {
-  const msg = update.message;
-  const chatId = msg?.chat?.id;
-  if (!chatId) return;
+async function runCouncil(env, data, isSingleRace) {
+  const scope = isSingleRace ? "ONLY the single race shown in the live ring board" : "ALL races on the card";
+  const [odds, jock, anom, dark] = await Promise.all([
+    askGem(env, "ODDS ANALYST: Analyze " + scope + ". Compute implied probabilities, compare morning vs live odds, flag steamers/drifters.\n\n" + data),
+    askGem(env, "JOCKEY & TRAINER SPECIALIST: Analyze " + scope + ". Score jockey skill, allowances, draw, and trainer intent.\n\n" + data),
+    askGem(env, "INTEGRITY SCOUT: Analyze " + scope + ". Flag false favorites, late drifts, steward notes, or suspicious plunges.\n\n" + data),
+    askGem(env, "DARK HORSE HUNTER: Analyze " + scope + ". Spot overlooked value runners with class/rating drops or support.\n\n" + data),
+  ]);
+  const modPrompt = (isSingleRace
+    ? "DEVIL'S ADVOCATE MODERATOR: Focus STRICTLY on the SINGLE RACE in the live board. Highlight biggest odds fluctuations vs morning data, attack weak assumptions across all 4 reports, and output Top 3 ranking, Win/Place value call, and Risk Warning for THIS RACE ONLY."
+    : "DEVIL'S ADVOCATE MODERATOR: Cross-examine all 4 reports across EVERY race. Expose contradictions between odds, steward notes, and tips. Output per race: Top 3 Ranking, Key Conflict, and Risk Level (LOW/MEDIUM/HIGH).")
+    + "\n\nODDS:\n" + odds + "\n\nJOCKEY:\n" + jock + "\n\nINTEGRITY:\n" + anom + "\n\nDARK HORSE:\n" + dark;
+  return askMod(env, modPrompt);
+}
 
-  const token = env.TELEGRAM_TOKEN;
-  const text = (msg.text || msg.caption || "").trim();
-  const cmd = text.toLowerCase();
-  const chatKey = String(chatId);
+async function handle(env, upd) {
+  const msg = upd.message;
+  const id = msg?.chat?.id;
+  if (!id) return;
+  const tok = env.TELEGRAM_TOKEN;
+  const txt = (msg.text || msg.caption || "").trim();
+  const cmd = txt.toLowerCase();
+  const key = String(id);
 
   try {
     if (cmd === "/clear") {
-      await setSavedCard(env, chatKey, "");
-      await sendLongReply(token, chatId, "KV Memory cleared! Send your morning Race Card & Media Tips PDFs one by one.");
-      return;
+      await setMem(env, key, "");
+      return reply(tok, id, "KV Memory cleared! Send morning PDFs one by one.");
     }
-
     if (cmd === "/stop" || cmd === "/start" || cmd === "/help") {
-      await sendLongReply(
-        token,
-        chatId,
-        "Race-Day Workflow:\n1. Morning: Send PDFs one by one (stored in KV all day)\n2. Type RUN: Get overall prediction for ALL races\n3. Live Races: Send a Ring Board Photo for single-race fluctuation analysis\n4. Send /clear to wipe memory for the next race day"
-      );
-      return;
+      return reply(tok, id, "1. Send PDFs one by one\n2. Type RUN for full-card overview\n3. Send Ring Board Photo for single-race fluctuation\n4. /clear to reset");
     }
 
-    let savedCard = await getSavedCard(env, chatKey);
+    let card = await getMem(env, key);
 
     if (msg.document?.mime_type === "application/pdf") {
-      const fileName = msg.document.file_name || "PDF";
-      await sendLongReply(token, chatId, "Uploading & indexing " + fileName + " into KV storage...");
-      const fileUri = await uploadTgFileToGemini(env, token, msg.document.file_id, "application/pdf");
-      const extracted = await askGemini(
-        env,
-        "Extract every race clearly separated by '=== RACE X ===' headers. Include Race #, Horse #, Name, Weight, Draw, Jockey/Trainer, form/steward notes, morning odds, and media tips concisely.",
-        fileUri,
-        "application/pdf"
-      );
-      savedCard = (savedCard + "\n\n--- " + fileName + " ---\n" + extracted).trim();
-      await setSavedCard(env, chatKey, savedCard);
-      await sendLongReply(
-        token,
-        chatId,
-        "Saved " + fileName + " to permanent KV (" + savedCard.length + " chars). Send next PDF, or type RUN for the full-card overview!"
-      );
-      return;
+      const name = msg.document.file_name || "PDF";
+      await reply(tok, id, "Indexing " + name + " into KV...");
+      const uri = await uploadFile(env, tok, msg.document.file_id, "application/pdf");
+      const ext = await askGem(env, "Extract every race separated by '=== RACE X ==='. Include Race #, Horse #, Name, Wt, Draw, Jockey/Trainer, steward/form notes, morning odds, and media tips concisely.", uri, "application/pdf");
+      card = (card + "\n\n--- " + name + " ---\n" + ext).trim();
+      await setMem(env, key, card);
+      return reply(tok, id, "Saved " + name + " (" + card.length + " chars). Send next PDF or type RUN!");
     }
 
     if (msg.photo) {
-      await sendLongReply(token, chatId, "Reading live ring board & analyzing THIS RACE ONLY...");
-      const bestPhoto = (msg.photo || []).pop();
-      const fileUri = await uploadTgFileToGemini(env, token, bestPhoto.file_id, "image/jpeg");
-      const boardText = await askGemini(
-        env,
-        "Identify the EXACT Race Number shown on this live betting board, then transcribe every Horse #, Horse Name, Live Win/Place Odds, and any market movement markers accurately.",
-        fileUri,
-        "image/jpeg"
-      );
-
-      const singleRaceContext = "MORNING SAVED CARD & MEDIA TIPS (Extract ONLY the matching race):\n" + (savedCard || "None saved.") + "\n\nLIVE RING BOARD SNAPSHOT (THIS RACE ONLY):\n" + boardText + "\n" + text;
-
-      const [oddsReport, jockeyReport, integrityReport, darkhorseReport] = await Promise.all([
-        askGemini(env, "You are the ODDS & BOOKMAKER ANALYST. Analyze ONLY the single race shown in the live ring board. Compare morning/card odds vs live ring odds, calculate implied probabilities, and identify sharp steamers or drifters.\n\nDATA:\n" + singleRaceContext),
-        askGemini(env, "You are the JOCKEY & TRAINER SPECIALIST. Analyze ONLY the single race shown in the live ring board based on jockey skill, weight allowances, draw, and trainer intent.\n\nDATA:\n" + singleRaceContext),
-        askGemini(env, "You are the INTEGRITY & ANOMALY SCOUT. Analyze ONLY the single race shown in the live ring board. Flag false favorites, late odds drifts, steward flags, or suspicious market plunges.\n\nDATA:\n" + singleRaceContext),
-        askGemini(env, "You are the DARK HORSE HUNTER. Analyze ONLY the single race shown in the live ring board for overlooked value runners backed by class/rating drops or live ring support.\n\nDATA:\n" + singleRaceContext),
-      ]);
-
-      const modPrompt = [
-        "You are the DEVIL'S ADVOCATE MODERATOR. Focus STRICTLY on the SINGLE RACE shown in the live ring board (do NOT analyze other races).",
-        "- Highlight the biggest odds fluctuations between morning data and the live ring board.",
-        "- Cross-examine all 4 specialist reports below and attack weak assumptions.",
-        "- Give a final Top 3 ranking, Win/Place value call, and Risk Warning for THIS RACE ONLY.",
-        "",
-        "ODDS FLUCTUATION REPORT:",
-        oddsReport,
-        "",
-        "JOCKEY & TRAINER REPORT:",
-        jockeyReport,
-        "",
-        "INTEGRITY & ANOMALY FLAGS:",
-        integrityReport,
-        "",
-        "DARK HORSE REPORT:",
-        darkhorseReport,
-      ].join("\n");
-
-      const finalVerdict = await askFreeModerator(env, modPrompt);
-      await sendLongReply(token, chatId, finalVerdict);
-      return;
+      await reply(tok, id, "Reading live board & analyzing THIS RACE ONLY...");
+      const uri = await uploadFile(env, tok, msg.photo.at(-1).file_id, "image/jpeg");
+      const board = await askGem(env, "Identify the EXACT Race Number on this betting board, then transcribe every Horse #, Name, Live Win/Place Odds, and movement markers.", uri, "image/jpeg");
+      const ctxData = "SAVED MORNING CARD (Extract ONLY matching race):\n" + (card || "None") + "\n\nLIVE RING BOARD:\n" + board + "\n" + txt;
+      return reply(tok, id, await runCouncil(env, ctxData, true));
     }
 
-    if (!savedCard && text.length < 30) {
-      await sendLongReply(token, chatId, "No PDFs saved in KV memory yet! Forward your morning PDFs first, then type RUN.");
-      return;
-    }
+    if (!card && txt.length < 30) return reply(tok, id, "No PDFs in KV memory yet! Send your PDF first, then type RUN.");
+    await reply(tok, id, "Convening all 5 agents for FULL-CARD overview...");
+    return reply(tok, id, await runCouncil(env, (card ? "SAVED CARD:\n" + card + "\n\n" : "") + "REQUEST:\n" + txt, false));
+  } catch (e) {
+    await reply(tok, id, "Error: " + String(e));
+  }
+}
 
-    await sendLongReply(token, chatId, "Convening all 5 agents for FULL-CARD morning overview...");
-    const fullData = (savedCard ? "SAVED RACE CARD & MEDIA TIPS:\n" + savedCard + "\n\n" : "") + "USER REQUEST:\n" + text;
-
-    const [oddsReport, jockeyReport, integrityReport, darkhorseReport] = await Promise.all([
-      askGemini(env, "You are the ODDS & BOOKMAKER ANALYST. Across ALL races on the card, calculate implied probabilities and highlight early value picks.\n\nDATA:\n" + fullData),
-      askGemini(env, "You are the JOCKEY & TRAINER SPECIALIST. Across ALL races on the card, score top contenders based on jockey bookings, weight allowances, barrier draw, and trainer intent.\n\nDATA:\n" + fullData),
-      askGemini(env, "You are the INTEGRITY & ANOMALY SCOUT. Across ALL races on the card, flag vulnerable morning favorites with weak media consensus, steward fines, or injury notes.\n\nDATA:\n" + fullData),
-      askGemini(env, "You are the DARK HORSE HUNTER. Across ALL races on the card, identify overlooked longshots with hidden upside.\n\nDATA:\n" + fullData),
-    ]);
-
-    const fullModPrompt = [
-      "You are the DEVIL'S ADVOCATE MODERATOR. Provide an OVERALL FULL-CARD PREDICTION covering EVERY race.",
-      "- Cross-examine all 4 specialist reports and expose contradictions between morning odds, steward notes, and media tips.",
-      "- For each race, output: Top 3 Ranking, Key Conflict, and Risk Level (LOW / MEDIUM / HIGH).",
-      "",
-      "ODDS REPORT:",
-    oddsReport,
-      "",
-      "JOCKEY & TRAINER REPORT:",
-    jockeyReport,
-      "",
-      "INTEGRITY & ANOMALY FLAGS:",
-    integrityReport,
-      "",
-      "DARK HORSE REPORT:",
-    darkhorseReport,
-      ].join("\n");
-    const finalVerdict = await askFreeModerator(env, fullModPrompt);
-    await sendLongReply(token, chatId, finalVerdict);
-    } catch (err) {
-    await sendLongReply(token, chatId, "Error: " + String(err));
-    }
-    }
-    export default {
-    async fetch(request, env, ctx) {
-    if (request.method !== "POST") {
-    return new Response("5-Agent Racing Council (KV + Single-Race Live Mode) Online!");
-    }
-    const update = await request.json();
-    ctx.waitUntil(processUpdate(env, update));
+export default {
+  async fetch(req, env, ctx) {
+    if (req.method !== "POST") return new Response("5-Agent Racing Council Online!");
+    ctx.waitUntil(handle(env, await req.json()));
     return new Response("OK");
-    },
-    };
+  },
+};
